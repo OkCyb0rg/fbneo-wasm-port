@@ -83,9 +83,156 @@ input {
 .emulator-shell {
   position: relative;
   display: grid;
+  grid-template-columns: minmax(260px, 320px) minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+  width: min(96vw, 1480px);
+}
+
+.library-sidebar,
+.play-area {
+  min-width: 0;
+}
+
+.library-sidebar {
+  position: sticky;
+  top: 24px;
+  display: grid;
+  gap: 18px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(16, 19, 28, 0.96), rgba(8, 10, 16, 0.96));
+  box-shadow: var(--shadow);
+}
+
+.sidebar-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.eyebrow,
+.section-label {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.sidebar-header h1 {
+  margin: 4px 0 0;
+  font-size: 30px;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.support-count {
+  flex: 0 0 auto;
+  min-width: 78px;
+  padding: 7px 9px;
+  border: 1px solid rgba(181, 121, 40, 0.5);
+  border-radius: 999px;
+  color: #f5d5a3;
+  background: rgba(181, 121, 40, 0.12);
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  text-align: center;
+  text-transform: uppercase;
+}
+
+.sidebar-actions {
+  display: grid;
+  gap: 10px;
+}
+
+.sidebar-actions button:first-child {
+  border-color: rgba(255, 36, 69, 0.72);
+  background: linear-gradient(180deg, #ff2b4d, #d80d2d);
+  box-shadow: 0 12px 34px rgba(255, 36, 69, 0.18);
+}
+
+.file-section {
+  display: grid;
+  gap: 10px;
+}
+
+.file-list {
+  display: grid;
+  gap: 8px;
+}
+
+.file-empty,
+.file-card {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(5, 7, 12, 0.68);
+}
+
+.file-empty {
+  padding: 14px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.file-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 11px;
+}
+
+.file-card.active {
+  border-color: rgba(255, 36, 69, 0.55);
+  background: linear-gradient(90deg, rgba(255, 36, 69, 0.12), rgba(5, 7, 12, 0.68));
+}
+
+.file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 850;
+}
+
+.file-meta {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.delete-file {
+  width: 34px;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0;
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+}
+
+.delete-file:hover {
+  color: var(--text);
+  border-color: rgba(255, 36, 69, 0.7);
+  background: rgba(255, 36, 69, 0.15);
+}
+
+.play-area {
+  display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   gap: 12px;
-  width: min(96vw, 1280px);
 }
 
 .cabinet {
@@ -93,7 +240,7 @@ input {
   display: grid;
   place-items: center;
   width: 100%;
-  min-height: min(72vh, 760px);
+  min-height: min(72vh, 820px);
   padding: 12px;
   border: 1px solid rgba(181, 121, 40, 0.5);
   border-radius: 16px;
@@ -102,14 +249,23 @@ input {
   overflow: hidden;
 }
 
+.screen-frame {
+  display: grid;
+  place-items: center;
+  width: min(100%, calc((100vh - 210px) * 4 / 3), 1120px);
+  aspect-ratio: 4 / 3;
+  background: #000;
+  overflow: hidden;
+}
+
 #screen {
   display: block;
-  width: min(100%, 1120px);
-  height: auto;
-  max-height: calc(100vh - 210px);
+  width: 100%;
+  height: 100%;
   background: #000;
   image-rendering: pixelated;
   image-rendering: crisp-edges;
+  object-fit: contain;
 }
 
 .hud-row {
@@ -229,7 +385,7 @@ input {
 
 .status {
   position: fixed;
-  left: 50%;
+  left: calc(50% + 84px);
   bottom: 18px;
   transform: translateX(-50%);
   max-width: min(820px, calc(100vw - 36px));
@@ -249,7 +405,12 @@ input {
   }
 
   .emulator-shell {
+    grid-template-columns: 1fr;
     width: 100%;
+  }
+
+  .library-sidebar {
+    position: static;
   }
 
   .hud-row {
@@ -271,8 +432,8 @@ input {
     min-height: min(64vh, 620px);
   }
 
-  #screen {
-    max-height: calc(100vh - 260px);
+  .screen-frame {
+    width: min(100%, calc((100vh - 340px) * 4 / 3));
   }
 
   .dev-dock {
@@ -286,5 +447,9 @@ input {
 
   .memory-tools button {
     min-width: 0;
+  }
+
+  .status {
+    left: 50%;
   }
 }

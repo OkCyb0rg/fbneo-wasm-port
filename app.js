@@ -55,6 +55,9 @@ const els = {
   gameTitle: document.querySelector('#game-title'),
   addRom: document.querySelector('#add-rom'),
   addBios: document.querySelector('#add-bios'),
+  romList: document.querySelector('#rom-list'),
+  supportList: document.querySelector('#support-list'),
+  supportCount: document.querySelector('#support-count'),
   runToggle: document.querySelector('#run-toggle'),
   fullscreen: document.querySelector('#fullscreen'),
   stepFrame: document.querySelector('#step-frame'),
@@ -86,8 +89,11 @@ let running = false;
 let rafId = 0;
 let driverLoaded = false;
 let currentRom = '';
+let currentRomFile = null;
+let currentLoadPath = '';
 let currentTitle = 'FBNeo WASM';
 let supportZips = [];
+let nextFileId = 1;
 let imageData = null;
 let savedState = null;
 let audioCtx = null;
@@ -120,10 +126,140 @@ function setTitle(title) {
 }
 
 function setControlsEnabled(enabled) {
-  for (const button of document.querySelectorAll('button')) {
-    if (button.id === 'add-rom' || button.id === 'add-bios') continue;
-    button.disabled = !enabled;
+  const driverControlIds = [
+    'run-toggle',
+    'fullscreen',
+    'step-frame',
+    'p1-coin',
+    'p1-start',
+    'p2-coin',
+    'p2-start',
+    'dip-test',
+    'service',
+    'soft-reset',
+    'save-state',
+    'load-state',
+    'download-state',
+    'upload-state',
+    'peek',
+    'poke',
+  ];
+  for (const id of driverControlIds) {
+    const button = document.getElementById(id);
+    if (button) button.disabled = !enabled;
   }
+}
+
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return 'ZIP';
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(bytes >= 10 * 1024 * 1024 ? 0 : 1)} MB`;
+}
+
+function fileCard(file, { type, active = false }) {
+  const card = document.createElement('div');
+  card.className = `file-card${active ? ' active' : ''}`;
+
+  const text = document.createElement('div');
+  text.className = 'file-text';
+
+  const name = document.createElement('div');
+  name.className = 'file-name';
+  name.textContent = file.name;
+
+  const meta = document.createElement('div');
+  meta.className = 'file-meta';
+  meta.textContent = file.meta || formatBytes(file.size || file.bytes?.length);
+
+  const remove = document.createElement('button');
+  remove.className = 'delete-file';
+  remove.type = 'button';
+  remove.dataset.deleteFile = type;
+  remove.dataset.fileId = String(file.id || '');
+  remove.setAttribute('aria-label', `Remove ${file.name}`);
+  remove.textContent = 'x';
+
+  text.append(name, meta);
+  card.append(text, remove);
+  return card;
+}
+
+function emptyFileCard(message) {
+  const empty = document.createElement('div');
+  empty.className = 'file-empty';
+  empty.textContent = message;
+  return empty;
+}
+
+function renderLibrary() {
+  els.supportCount.textContent = `${supportZips.length} support`;
+
+  els.romList.replaceChildren(
+    currentRomFile
+      ? fileCard(currentRomFile, { type: 'rom', active: true })
+      : emptyFileCard('No game ROM loaded.')
+  );
+
+  if (!supportZips.length) {
+    els.supportList.replaceChildren(emptyFileCard('No BIOS or parent ZIPs added.'));
+    return;
+  }
+  els.supportList.replaceChildren(...supportZips.map((file) => fileCard(file, { type: 'support' })));
+}
+
+function clearScreen() {
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, els.screen.width, els.screen.height);
+}
+
+function safeUnlink(path) {
+  if (!fw || !path) return;
+  try {
+    fw.FS.unlink(path);
+  } catch (_) {
+    // The file may already be gone.
+  }
+}
+
+function unloadCurrentDriver() {
+  stopLoop();
+  if (driverLoaded) {
+    try {
+      fw._fw_exit();
+    } catch (error) {
+      log(`Driver exit warning: ${error.message || error}`);
+    }
+  }
+  driverLoaded = false;
+  currentRom = '';
+  currentLoadPath = '';
+  savedState = null;
+  imageData = null;
+  setTitle('FBNeo WASM');
+  setControlsEnabled(false);
+  clearScreen();
+}
+
+function deleteCurrentRomFile() {
+  if (!currentRomFile) return;
+  const removedName = currentRomFile.name;
+  const romPath = currentRomFile.path;
+  const loadPath = currentLoadPath;
+  unloadCurrentDriver();
+  safeUnlink(romPath);
+  if (loadPath && loadPath !== romPath) safeUnlink(loadPath);
+  currentRomFile = null;
+  renderLibrary();
+  setStatus(`Removed ${removedName}. Add a ROM zip to start.`);
+}
+
+function deleteSupportFile(id) {
+  const index = supportZips.findIndex((file) => String(file.id) === String(id));
+  if (index < 0) return;
+  const [removed] = supportZips.splice(index, 1);
+  safeUnlink(removed.path);
+  renderLibrary();
+  setStatus(`${removed.name} removed from support ZIPs. Reload the game to apply support changes.`);
 }
 
 function ensureDir(path) {
@@ -160,6 +296,7 @@ async function boot() {
     peek,
     poke,
   };
+  renderLibrary();
   setStatus('WASM ready. Add a ROM zip to start.');
   log('WASM ready.');
 }
@@ -432,15 +569,26 @@ async function detectDriverCandidates(filename, bytes) {
 async function loadSupportFiles(files) {
   if (!fw) return;
   ensureDir('/roms');
-  const nextSupportZips = [];
   for (const file of files) {
     const bytes = await readFileBytes(file);
     const path = `/roms/${file.name}`;
+    const existingIndex = supportZips.findIndex((item) => item.name === file.name);
+    if (existingIndex >= 0) {
+      safeUnlink(supportZips[existingIndex].path);
+      supportZips.splice(existingIndex, 1);
+    }
     fw.FS.writeFile(path, bytes);
-    nextSupportZips.push({ name: file.name, bytes });
+    supportZips.push({
+      id: nextFileId++,
+      name: file.name,
+      path,
+      size: bytes.length,
+      bytes,
+      meta: `Support - ${formatBytes(bytes.length)}`,
+    });
     log(`Support ZIP loaded at ${path}`);
   }
-  supportZips = nextSupportZips;
+  renderLibrary();
   setStatus(`Support ZIPs loaded: ${supportZips.map((item) => item.name).join(', ')}`);
 }
 
@@ -450,22 +598,29 @@ async function loadRomFile(file) {
   const candidates = await detectDriverCandidates(file.name, bytes);
   const path = `/roms/${file.name}`;
   let loadPath = path;
+  const previousRomPath = currentRomFile?.path || '';
+  const previousLoadPath = currentLoadPath;
 
-  stopLoop();
-  if (driverLoaded) {
-    try {
-      fw._fw_exit();
-    } catch (error) {
-      log(`Previous driver exit warning: ${error.message || error}`);
-    }
-  }
+  unloadCurrentDriver();
+  safeUnlink(previousRomPath);
+  if (previousLoadPath && previousLoadPath !== previousRomPath) safeUnlink(previousLoadPath);
   ensureDir('/roms');
   fw.FS.writeFile(path, bytes);
+  currentRomFile = {
+    id: nextFileId++,
+    name: file.name,
+    path,
+    size: bytes.length,
+    meta: formatBytes(bytes.length),
+  };
+  currentLoadPath = path;
+  renderLibrary();
   fw.ccall('fw_set_bios_zip', null, ['string'], ['']);
   if (supportZips.length) {
     const mergedBytes = mergeZips(bytes, supportZips);
     loadPath = mergedZipPath(file.name);
     fw.FS.writeFile(loadPath, mergedBytes);
+    currentLoadPath = loadPath;
     log(`Merged ${file.name} with support ZIPs: ${supportZips.map((item) => item.name).join(', ')}`);
   }
 
@@ -501,6 +656,8 @@ async function loadRomFile(file) {
     } else {
       setStatus(`Could not start ${file.name}. Tried: ${tried}. Use a merged zip or add any required BIOS/parent zip with Add Support ZIP.`);
     }
+    if (currentRomFile) currentRomFile.meta = `Not loaded - ${formatBytes(bytes.length)}`;
+    renderLibrary();
     log(`All candidates failed. Last fw_init return code: ${lastError}. First known drivers after init: ${firstDriverNames()}`);
     return;
   }
@@ -509,10 +666,14 @@ async function loadRomFile(file) {
   const title = lookupDriver(name) || name;
   driverLoaded = true;
   currentRom = name;
+  if (currentRomFile) {
+    currentRomFile.meta = `${name} - ${formatBytes(bytes.length)}`;
+  }
   savedState = null;
   imageData = null;
   setTitle(title);
   setControlsEnabled(true);
+  renderLibrary();
   drawFrame();
   setStatus(`${title} loaded. Keyboard: P1 arrows/Z X C V B N, 1 start, 5 coin. P2 I J K L/T Y U G H ;, 2 start, 6 coin.`);
   await startLoop();
@@ -742,6 +903,16 @@ function normalizeKey(event) {
 function bindEvents() {
   els.addRom.addEventListener('click', () => els.romInput.click());
   els.addBios.addEventListener('click', () => els.biosInput.click());
+  document.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-delete-file]');
+    if (!button) return;
+    const type = button.dataset.deleteFile;
+    if (type === 'rom') {
+      deleteCurrentRomFile();
+    } else if (type === 'support') {
+      deleteSupportFile(button.dataset.fileId);
+    }
+  });
   els.romInput.addEventListener('change', () => {
     const file = els.romInput.files && els.romInput.files[0];
     if (file) loadRomFile(file).catch((error) => {
