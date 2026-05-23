@@ -1,0 +1,11 @@
+.DS_Store
+*.zip
+*.state
+*.sav
+roms/
+states/
+fbneo/obj/
+fbneo/src/dep/generated/
+fbneo/fbneo
+fbneo/fbneo.dat
+fbneo/*.nvr

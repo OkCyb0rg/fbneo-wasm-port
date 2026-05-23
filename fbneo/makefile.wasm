@@ -1,0 +1,234 @@
+# makefile.wasm — FBNeo compiled to WebAssembly
+#
+# Usage:
+#   source /path/to/emsdk/emsdk_env.sh
+#   make -f makefile.wasm -j$(nproc)
+#
+# Output: fbneo-wasm.js + fbneo-wasm.wasm in the repo root
+
+unexport
+
+NAME    = fbneo-wasm
+OUTDIR  = ../
+srcdir  = src/
+objdir  = obj/wasm/
+gendir  = $(objdir)dep/generated/
+
+# ── Toolchain ──────────────────────────────────────────────────────────────────
+# Host tools run on your Mac (code generators, not in the browser)
+HOST_CC  = cc
+HOST_CXX = c++
+
+# Emscripten — make sure emsdk_env.sh is sourced before running this makefile
+CC  = emcc
+CXX = em++
+LD  = em++
+AR  = emar
+
+# ── Burn core (sets alldir, drvsrc, depobj, autobj) ───────────────────────────
+include makefile.burn_rules
+
+# ── Add our source directories ─────────────────────────────────────────────────
+# intf subdirs are headers-only — we don't compile their .cpp files, but the
+# burn core drivers reference their .h files (lowpass2.h, m68000_intf.h, etc.)
+alldir += burner dep/libs/zlib wasm \
+	intf intf/audio intf/cd intf/input intf/video intf/video/scalers
+
+# Pull in all core burn objects (burn.o, burn_bitmap.o, CPU emulators, etc.)
+autobj += $(depobj)
+
+# Extra objects for the WASM build (zlib + minizip + our wrapper)
+autobj += \
+	adler32.o compress.o crc32.o deflate.o infback.o inffast.o inflate.o \
+	inftrees.o trees.o uncompr.o zutil.o \
+	unzip.o ioapi.o \
+	fw_main.o
+
+# ── Preprocessor definitions ──────────────────────────────────────────────────
+DEF = \
+	-DLSB_FIRST \
+	-DBUILD_WASM=1 \
+	-DNO_VIZ \
+	-D_LARGEFILE64_SOURCE=0 \
+	-D_FILE_OFFSET_BITS=32
+
+# ── Include paths ─────────────────────────────────────────────────────────────
+incdir = $(foreach dir,$(alldir),-I$(srcdir)$(dir)) \
+         -I$(gendir) \
+         -I$(srcdir)dep/libs/dr_libs
+
+# ── Compiler flags ────────────────────────────────────────────────────────────
+WARN = \
+	-Wno-write-strings -Wno-long-long -Wno-sign-compare \
+	-Wno-unused -Wno-conversion -Wno-attributes \
+	-Wno-unused-parameter -Wno-unused-value -Wno-narrowing
+
+CFLAGS   = -O3 $(WARN) -std=gnu99  $(DEF) $(incdir)
+CXXFLAGS = -O3 $(WARN) -std=c++17 $(DEF) $(incdir)
+
+# ── Object list ───────────────────────────────────────────────────────────────
+# Resolve each .o name in autobj to the actual source file path in alldir,
+# then replace src/ prefix with obj/wasm/ prefix.
+
+allobj_cpp := $(foreach file,$(autobj:.o=.cpp), \
+	$(foreach dir,$(alldir), \
+	$(subst $(srcdir),$(objdir), \
+	$(firstword $(subst .cpp,.o,$(wildcard $(srcdir)$(dir)/$(file)))))))
+
+allobj_c := $(foreach file,$(autobj:.o=.c), \
+	$(foreach dir,$(alldir), \
+	$(subst $(srcdir),$(objdir), \
+	$(firstword $(subst .c,.o,$(wildcard $(srcdir)$(dir)/$(file)))))))
+
+drv_obj := $(foreach file,$(drvsrc:.o=.cpp), \
+	$(foreach dir,$(alldir), \
+	$(subst $(srcdir),$(objdir), \
+	$(firstword $(subst .cpp,.o,$(wildcard $(srcdir)$(dir)/$(file)))))))
+
+# Musashi is handled with explicit rules below; include its .o here
+m68k_obj = $(objdir)cpu/m68k/m68kcpu.o $(objdir)cpu/m68k/m68kops.o
+
+allobj = $(sort $(filter %.o, \
+	$(m68k_obj) $(allobj_cpp) $(allobj_c) $(drv_obj)))
+
+# ── Emscripten link flags ─────────────────────────────────────────────────────
+EXPORTED_FUNCS = ["_fw_init","_fw_exit","_fw_run_frame",\
+"_fw_get_framebuffer","_fw_get_width","_fw_get_height",\
+"_fw_get_audio","_fw_get_audio_samples","_fw_get_audio_rate","_fw_get_fps_x100",\
+"_fw_state_size","_fw_save_state","_fw_load_state",\
+"_fw_nvram_size","_fw_nvram_save","_fw_nvram_load",\
+"_fw_driver_count","_fw_driver_name","_fw_driver_fullname","_fw_peek","_fw_poke","_fw_patch_neogeo_68k_rom","_fw_set_bios_zip","_fw_get_orientation",\
+"_malloc","_free"]
+
+EXPORTED_RUNTIME = ["ccall","cwrap","FS","IDBFS","getValue","setValue","HEAPU8","HEAP8","HEAP16","HEAPU16","HEAP32","HEAPU32","HEAPF32","HEAPF64","UTF8ToString"]
+
+LDFLAGS = \
+	-s WASM=1 \
+	-s MODULARIZE=1 \
+	-s EXPORT_ES6=1 \
+	-s EXPORT_NAME='"FBNeoWasmModule"' \
+	-s ALLOW_MEMORY_GROWTH=1 \
+	-s INITIAL_MEMORY=134217728 \
+	-s MAXIMUM_MEMORY=536870912 \
+	-s EXPORTED_FUNCTIONS='$(EXPORTED_FUNCS)' \
+	-s EXPORTED_RUNTIME_METHODS='$(EXPORTED_RUNTIME)' \
+	-lidbfs.js
+
+# ── Source search paths ───────────────────────────────────────────────────────
+vpath %.cpp $(foreach dir,$(alldir),$(srcdir)$(dir)/) $(objdir)dep/generated/
+vpath %.c   $(foreach dir,$(alldir),$(srcdir)$(dir)/) $(objdir)dep/generated/
+
+# ── Generated header paths ────────────────────────────────────────────────────
+driverlist_h  = $(gendir)driverlist.h
+ctv_h         = $(gendir)ctv.h
+toa_h         = $(gendir)toa_gp9001_func.h
+neo_h         = $(gendir)neo_sprite_func.h
+cave_tile_h   = $(gendir)cave_tile_func.h
+cave_sprite_h = $(gendir)cave_sprite_func.h
+psikyo_h      = $(gendir)psikyo_tile_func.h
+pgm_h         = $(gendir)pgm_sprite.h
+build_h       = $(gendir)build_details.h
+m68kops_h     = $(gendir)m68kops.h
+m68kops_c     = $(gendir)m68kops.c
+
+GENERATED_HEADERS = \
+	$(driverlist_h) $(ctv_h) $(toa_h) $(neo_h) $(cave_tile_h) \
+	$(cave_sprite_h) $(psikyo_h) $(pgm_h) $(build_h) $(m68kops_h)
+
+# ── Top-level target ──────────────────────────────────────────────────────────
+.PHONY: all dirs generated clean FORCE
+
+all: dirs generated $(OUTDIR)$(NAME).js
+
+dirs:
+	@mkdir -p $(gendir) $(objdir)cpu/m68k
+	@$(foreach dir,$(sort $(alldir)),mkdir -p $(objdir)$(dir);)
+
+# ── Link ──────────────────────────────────────────────────────────────────────
+$(OUTDIR)$(NAME).js: $(allobj)
+	@echo
+	@echo "Linking $(OUTDIR)$(NAME).wasm..."
+	$(LD) $(CXXFLAGS) $(LDFLAGS) -o $@ $^
+	@echo "Done: $(OUTDIR)$(NAME).js + $(OUTDIR)$(NAME).wasm"
+
+# ── Header generation (all run on host, not WASM) ─────────────────────────────
+generated: $(GENERATED_HEADERS)
+
+# driverlist.h — Perl script, lists all drivers
+$(driverlist_h): $(srcdir)dep/scripts/gamelist.pl
+	@echo "Generating driverlist.h..."
+	@$(srcdir)dep/scripts/gamelist.pl -o $@ -l $(gendir)gamelist.txt \
+		$(filter %.cpp,$(foreach file,$(drvsrc:.o=.cpp),$(foreach dir,$(alldir), \
+		$(firstword $(wildcard $(srcdir)$(dir)/$(file))))))
+
+# ctv.h — compile ctv_make on host and run it
+$(ctv_h): $(srcdir)burn/drv/capcom/ctv_make.cpp
+	@echo "Generating ctv.h..."
+	@$(HOST_CXX) -O2 -std=c++17 $< -o $(objdir)ctv_make -Dmain=main
+	@$(objdir)ctv_make > $@
+
+# pgm_sprite.h — compile pgm_sprite_create on host and run it
+$(pgm_h): $(srcdir)burn/drv/pgm/pgm_sprite_create.cpp
+	@echo "Generating pgm_sprite.h..."
+	@$(HOST_CXX) -O2 -std=c++17 $< -o $(objdir)pgm_sprite_create -Dmain=main
+	@$(objdir)pgm_sprite_create > $@
+
+# build_details.h — timestamp header
+$(build_h): FORCE
+	@echo "Generating build_details.h..."
+	@printf '#pragma once\n#define BUILD_DATE "%s"\n' \
+		"$(shell date -u +%Y-%m-%d)" > $@
+
+# Perl-generated headers
+$(toa_h): $(srcdir)dep/scripts/toa_gp9001_func.pl
+	@$(srcdir)dep/scripts/toa_gp9001_func.pl -o $@
+
+$(neo_h): $(srcdir)dep/scripts/neo_sprite_func.pl
+	@$(srcdir)dep/scripts/neo_sprite_func.pl -o $@
+
+$(cave_tile_h): $(srcdir)dep/scripts/cave_tile_func.pl
+	@$(srcdir)dep/scripts/cave_tile_func.pl -o $@
+
+$(cave_sprite_h): $(srcdir)dep/scripts/cave_sprite_func.pl
+	@$(srcdir)dep/scripts/cave_sprite_func.pl -o $@
+
+$(psikyo_h): $(srcdir)dep/scripts/psikyo_tile_func.pl
+	@$(srcdir)dep/scripts/psikyo_tile_func.pl -o $@
+
+# ── Musashi 68000 (host-compiled generator + emcc-compiled source) ─────────────
+$(objdir)cpu/m68k/m68kmake: $(srcdir)cpu/m68k/m68kmake.c
+	@echo "Building m68kmake (host)..."
+	@$(HOST_CC) $< -o $@ -Dmain=main
+
+$(m68kops_h) $(m68kops_c): $(objdir)cpu/m68k/m68kmake $(srcdir)cpu/m68k/m68k_in.c
+	@echo "Generating m68kops..."
+	@$(objdir)cpu/m68k/m68kmake $(gendir) $(srcdir)cpu/m68k/m68k_in.c
+
+$(objdir)cpu/m68k/m68kcpu.o: $(srcdir)cpu/m68k/m68kcpu.c $(m68kops_h)
+	@echo "Compiling m68kcpu.c..."
+	@$(CC) $(CFLAGS) -c $< -o $@
+
+$(objdir)cpu/m68k/m68kops.o: $(m68kops_c) $(m68kops_h)
+	@echo "Compiling m68kops.c..."
+	@$(CC) $(CFLAGS) -c $< -o $@
+
+# ── Generic rules ─────────────────────────────────────────────────────────────
+$(objdir)%.o: $(srcdir)%.cpp
+	@mkdir -p $(@D)
+	@echo "  [CXX] $<"
+	@$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(objdir)%.o: $(srcdir)%.c
+	@mkdir -p $(@D)
+	@echo "  [CC]  $<"
+	@$(CC) $(CFLAGS) -c $< -o $@
+
+# Fallback for generated .c files (e.g. m68kops.c lives in objdir)
+$(objdir)%.o: $(objdir)%.c
+	@mkdir -p $(@D)
+	@echo "  [CC]  $<"
+	@$(CC) $(CFLAGS) -c $< -o $@
+
+# ── Clean ─────────────────────────────────────────────────────────────────────
+clean:
+	rm -rf $(objdir) $(OUTDIR)$(NAME).js $(OUTDIR)$(NAME).wasm $(NAME).js $(NAME).wasm
